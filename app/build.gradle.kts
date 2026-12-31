@@ -117,7 +117,7 @@ android {
         minSdk = 30
         targetSdk = 37
         versionCode = 2027010100
-        versionName = "1.0.0"
+        versionName = "1.0.0-debug"
         buildConfigField("String", "BUILD_HASH", "\"$buildHash\"")
 
         ndk {

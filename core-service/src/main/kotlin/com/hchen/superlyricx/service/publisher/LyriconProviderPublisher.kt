@@ -77,12 +77,14 @@ class LyriconProviderPublisher(context: Context) {
      * @param packageName 播放器包名，作为词幕侧的身份依据
      * @param lyric       SuperLyricApi 4.0 歌词文档
      * @param positionMs  当前播放位置（已包含歌词偏移校准），毫秒
+     * @param stateCode   发布时使用的播放状态码；暂停时传 PAUSED，避免词幕持续按 30 FPS 推算进度
      * @param speed       当前播放速度
      */
     fun publish(
         packageName: String,
         lyric: Lyric,
         positionMs: Long,
+        stateCode: Int,
         speed: Float,
     ) {
         executor.execute {
@@ -100,11 +102,10 @@ class LyriconProviderPublisher(context: Context) {
                 // 记进快照，连接建立后会由 autoSync 自动重放。因此这里不能提前返回：状态与
                 // 位置同样要写进快照，否则重放出来的是一个没有进度信息的空壳。
                 val delivered = player.setSong(lyric.toSong())
-                // 与旧版 SuperLyric 的词幕出口一致：完整歌词发布时按“正在播放”上报。
-                // 切歌/切应用瞬间系统 MediaState 可能短暂为 PAUSED/BUFFERING，若直接透传，
-                // 词幕会把状态栏隐藏；后续的 PLAYING 事件也不一定还能补上。
+                // 暂停时如实上报 PAUSED，让词幕停止 30 FPS 的进度推算，降低后台功耗；
+                // 切歌/切应用瞬间的 BUFFERING 在调用方映射为 PLAYING，避免状态栏被隐藏。
                 player.setPlaybackState(
-                    buildState(PlaybackState.STATE_PLAYING, safePosition, speed)
+                    buildState(stateCode, safePosition, speed)
                 )
                 player.setPosition(safePosition)
                 // 让词幕立刻执行一次 seekTo：刷新它的超时/显隐判定，并把进度对齐到当前值。

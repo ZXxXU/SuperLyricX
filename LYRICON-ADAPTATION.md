@@ -42,6 +42,19 @@
 > 词幕在真正的暂停状态下会隐藏歌词，这是词幕自身的显示规则；恢复播放后应重新显示。如果恢复播放后
 > 仍不显示，请检查词幕里的隐藏规则、超时设置，以及是否有音乐 App 自己的词幕歌词插件在抢占来源。
 
+## 性能与功耗
+
+- 交付的测试 APK 使用 **release 构建**（R8、资源压缩、非 debuggable），而不是 debug 构建；
+  这能显著降低 Compose 界面开销，并关闭 system_server 里的调试日志。版本名为 `1.0.0-debug`，
+  但仍使用 debug 证书签名，方便覆盖安装测试。
+- 词幕 Provider 出口是事件驱动的，没有额外的轮询定时器。暂停时向词幕如实上报 PAUSED，
+  让词幕停止 30 FPS 的进度推算；切换播放器或停止歌词时会暂停旧 Provider，旧 Provider 的
+  进度轮询也会停止。
+- 如果在 release 构建下仍觉得界面偏重，可以在词幕/模块设置里关闭背景模糊或减少动画；
+  本仓库当前的界面效果沿用上游 Miuix 设计。
+- 上游的「偏移校准」「特权捕获」等功能会使用音频采集。需要进一步省电时，可在模块设置中关闭
+  这些开关；这不会影响词幕 Provider 出口本身。
+
 ## 构建
 
 需要 JDK 21、Android SDK Platform 37.2 与 Build-Tools 36.0.0（上游工程原有要求）。
@@ -49,7 +62,12 @@
 ```bash
 ./gradlew :core-service:compileDebugKotlin :core-service:compileDebugJavaWithJavac
 ./gradlew :app:assembleDebug
+# 性能优化包：
+./gradlew :app:assembleRelease
 ```
+
+`assembleRelease` 默认会走上游的 release 签名配置（需要 `local.properties` 里的签名信息）；
+没有签名信息时产物是未签名 APK，需要自行用 `apksigner` 签名后才能安装。
 
 本次交付前已验证：
 

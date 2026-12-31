@@ -1110,7 +1110,26 @@ public final class LyricRuntime {
         if (publisher == null) return;
         float speed = state != null ? state.getPlaybackSpeed() : 1f;
         if (!Float.isFinite(speed) || speed <= 0f) speed = 1f;
-        publisher.publish(packageName, lyric, Math.max(0L, positionMs), speed);
+        publisher.publish(packageName, lyric, Math.max(0L, positionMs),
+            lyriconPublishState(state), speed);
+    }
+
+    /**
+     * 完整歌词发布时的状态映射。
+     *
+     * 真正的 PAUSED/STOPPED/ERROR 要如实上报，词幕才会停止 30 FPS 的进度推算，避免暂停后
+     * 仍在后台耗电；而切歌/切应用瞬间的 BUFFERING/CONNECTING 映射为 PLAYING，避免状态栏
+     * 在缓冲期间被隐藏。
+     */
+    private static int lyriconPublishState(@Nullable PlaybackState state) {
+        if (state == null) return PlaybackState.STATE_PLAYING;
+        return switch (state.getState()) {
+            case PlaybackState.STATE_PAUSED,
+                 PlaybackState.STATE_STOPPED,
+                 PlaybackState.STATE_ERROR,
+                 PlaybackState.STATE_NONE -> PlaybackState.STATE_PAUSED;
+            default -> PlaybackState.STATE_PLAYING;
+        };
     }
 
     /**
