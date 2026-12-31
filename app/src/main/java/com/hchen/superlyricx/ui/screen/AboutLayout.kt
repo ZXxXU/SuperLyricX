@@ -243,8 +243,23 @@ fun AboutLayout(
                                 scaleY = 1f - versionProgress * 0.05f
                             },
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        text = "${BuildConfig.VERSION_NAME}_${BuildConfig.VERSION_CODE} (${BuildConfig.BUILD_HASH}) | ${BuildConfig.BUILD_TYPE.replaceFirstChar { it.uppercase() }}",
+                        text = BuildConfig.VERSION_NAME,
                         fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp)
+                            .graphicsLayer {
+                                val versionProgress = ((scrollProgressState.value - 0.05f) / 0.15f).coerceIn(0f, 1f)
+                                alpha = 1f - versionProgress
+                                scaleX = 1f - versionProgress * 0.05f
+                                scaleY = 1f - versionProgress * 0.05f
+                            },
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.75f),
+                        text = "${BuildConfig.VERSION_CODE} · ${BuildConfig.BUILD_HASH} · ${BuildConfig.BUILD_TYPE.replaceFirstChar { it.uppercase() }}",
+                        fontSize = 11.sp,
                         textAlign = TextAlign.Center,
                     )
                 }
