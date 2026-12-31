@@ -268,4 +268,5 @@
     <string name="plugins_uninstall_confirm_body">确定要卸载「%1$s」并清除其本地配置吗？不再使用的 LSPosed 作用域将自动清理。</string>
     <string name="plugins_last_error">最近错误</string>
     <string name="plugins_any_app">全部音乐应用 (*)</string>
+    <string name="lyricon_module_description">为词幕提供歌词，一个模块覆盖多个播放器</string>
 </resources>

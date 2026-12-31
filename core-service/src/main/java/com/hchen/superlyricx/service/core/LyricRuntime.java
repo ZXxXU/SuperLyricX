@@ -62,6 +62,7 @@ import com.hchen.superlyricx.service.config.SlxLog;
 import com.hchen.superlyricx.service.config.SlxPrefs;
 import com.hchen.superlyricx.service.engine.UniversalLyricEngine;
 import com.hchen.superlyricx.service.plugin.PluginCoordinator;
+import com.hchen.superlyricx.service.publisher.LyriconProviderPublisher;
 import com.hchen.superlyricx.service.publisher.PlaybackTracker;
 import com.hchen.superlyricx.service.utils.ArtHashExtractor;
 import com.hchen.superlyricx.service.utils.LyricSanitizer;
@@ -105,6 +106,9 @@ public final class LyricRuntime {
     private static final int MAX_PIDS_PER_PACKAGE = 8;
     private static final int MAX_CACHED_SESSIONS = 8;
 
+    /** 进度跳变超过该阈值时，认为用户拖动/跳转了进度，需要向词幕发送 seekTo。 */
+    private static final long LYRICON_SEEK_THRESHOLD_MS = 1000L;
+
     private final Object mAms;
     @Nullable
     private final Context mContext;
@@ -141,6 +145,8 @@ public final class LyricRuntime {
     private final PluginCoordinator mPluginCoordinator;
     @NonNull
     private final UniversalLyricEngine mUniversalEngine;
+    @Nullable
+    private final LyriconProviderPublisher mLyriconPublisher;
 
     private final ExecutorService mBroadcastExecutor = boundedSingleThread("SLX-Broadcaster", 32);
     private final ExecutorService mFrameExecutor = boundedSingleThread("SLX-FrameBroadcaster", 16);
@@ -154,6 +160,16 @@ public final class LyricRuntime {
     public LyricRuntime(@Nullable Object ams, @Nullable Context context) {
         this.mAms = ams;
         this.mContext = context;
+
+        LyriconProviderPublisher lyriconPublisher = null;
+        if (context != null) {
+            try {
+                lyriconPublisher = new LyriconProviderPublisher(context);
+            } catch (Throwable t) {
+                SlxLog.w(TAG, "Failed to initialize Lyricon (词幕) publisher", t);
+            }
+        }
+        this.mLyriconPublisher = lyriconPublisher;
 
         NetworkDiag.INSTANCE.setLogger(new NetworkDiag.Logger() {
             @Override
@@ -358,6 +374,7 @@ public final class LyricRuntime {
                 notifyReceiver(pkg, "onStop", cap -> empty,
                     (receiver, publisher, payload) -> receiver.onStop(publisher, payload));
                 notifyFrames(pkg, stopFrame);
+                stopLyricon(pkg);
             }
         }
     }
@@ -431,6 +448,7 @@ public final class LyricRuntime {
         int index;
         Lyric lyric;
         byte[] frame = null;
+        PlaybackState playbackState;
 
         synchronized (mLock) {
             Session session = getOrCreateSessionLocked(packageName);
@@ -484,12 +502,18 @@ public final class LyricRuntime {
                     frame = encode(Frame.full(lyric, buildStateLocked(session, 0, position), packageName));
                 }
             }
+            playbackState = session.playbackState;
         }
 
         if (!shouldBroadcast) return;
         mLastStopFrame = null;
         notifyLegacyLyric(packageName, lyric, index, position, fullSource);
         notifyFrames(packageName, frame);
+        if (full) {
+            publishLyricon(packageName, lyric, position, playbackState);
+        } else if (fullSource) {
+            publishLyriconState(packageName, position, playbackState);
+        }
     }
 
     void sendStop(int pid, @NonNull String packageName, @Nullable SuperLyricData data) {
@@ -508,6 +532,7 @@ public final class LyricRuntime {
             notifyReceiver(packageName, "onStop", cap -> data,
                 (receiver, publisher, payload) -> receiver.onStop(publisher, payload));
             notifyFrames(packageName, stopFrame);
+            stopLyricon(packageName);
         }
     }
 
@@ -546,6 +571,7 @@ public final class LyricRuntime {
         byte[] fullFrame;
         long position;
         int index;
+        PlaybackState playbackState;
 
         synchronized (mLock) {
             Session session = getOrCreateSessionLocked(packageName);
@@ -558,6 +584,7 @@ public final class LyricRuntime {
             position = Math.max(0L, mTracker.positionNow());
             index = cleanLyric.indexAt(position);
             PlaybackState state = session.playbackState;
+            playbackState = state;
             State snapshot = new State(cleanLyric.getId(), index, position,
                 mTracker.currentSpeed(),
                 PlaybackStates.toV4(state != null ? state.getState() : PlaybackState.STATE_NONE),
@@ -585,6 +612,7 @@ public final class LyricRuntime {
         mLastStopFrame = null;
         notifyLegacyLyric(packageName, cleanLyric, index, position, true);
         notifyFrames(packageName, fullFrame);
+        publishLyricon(packageName, cleanLyric, position, playbackState);
         return RESULT_OK;
     }
 
@@ -605,6 +633,7 @@ public final class LyricRuntime {
             notifyReceiver(packageName, "onStop", cap -> empty,
                 (receiver, publisher, payload) -> receiver.onStop(publisher, payload));
             notifyFrames(packageName, stopFrame);
+            stopLyricon(packageName);
         }
     }
 
@@ -635,6 +664,7 @@ public final class LyricRuntime {
             notifyReceiver(packageName, "onStop", cap -> empty,
                 (receiver, publisher, payload) -> receiver.onStop(publisher, payload));
             notifyFrames(packageName, stopFrame);
+            stopLyricon(packageName);
         }
     }
 
@@ -644,6 +674,7 @@ public final class LyricRuntime {
         int index = -1;
         long position = 0L;
         byte[] stateFrame = null;
+        PlaybackState playbackState = null;
         synchronized (mLock) {
             if (!TextUtils.equals(mActivePublisher, packageName) || isNativePublisher(packageName)) return;
             Session session = mSessions.get(packageName);
@@ -653,6 +684,7 @@ public final class LyricRuntime {
             position = Math.max(0L, mTracker.positionNow());
             index = lyric.indexAt(position);
             session.positionMs = position;
+            playbackState = session.playbackState;
             stateFrame = encode(Frame.state(buildStateLocked(session, index, position), packageName));
         }
         SlxLog.i(TAG, "Applied calibrated offset: pkg=" + packageName + " offsetMs=" + offsetMs
@@ -661,6 +693,7 @@ public final class LyricRuntime {
             mLastStopFrame = null;
             notifyLegacyLyric(packageName, lyric, index, position, true);
             notifyFrames(packageName, stateFrame);
+            publishLyriconState(packageName, position, playbackState);
         }
     }
 
@@ -677,6 +710,7 @@ public final class LyricRuntime {
         byte[] fullFrame;
         long position;
         int index;
+        PlaybackState playbackState;
 
         synchronized (mLock) {
             Session session = getOrCreateSessionLocked(packageName);
@@ -699,6 +733,7 @@ public final class LyricRuntime {
             position = Math.max(0L, mTracker.positionNow());
             index = converted.indexAt(position);
             session.positionMs = position;
+            playbackState = session.playbackState;
             fullFrame = encode(Frame.full(converted, buildStateLocked(session, index, position), packageName));
         }
 
@@ -716,6 +751,7 @@ public final class LyricRuntime {
         mLastStopFrame = null;
         notifyLegacyLyric(packageName, converted, index, position, true);
         notifyFrames(packageName, fullFrame);
+        publishLyricon(packageName, converted, position, playbackState);
         if (syncPlayState && mPlayStateListener != null) {
             mPlayStateListener.syncCurrentStateForPackage(packageName);
         }
@@ -796,6 +832,8 @@ public final class LyricRuntime {
         Lyric lyricToNotify = null;
         boolean stopPrevious = false;
         String previousPublisher = null;
+        String lyriconPrevious = null;
+        boolean seekDetected = false;
         boolean notifyResumed = false;
 
         synchronized (mLock) {
@@ -809,11 +847,12 @@ public final class LyricRuntime {
                     if (!TextUtils.equals(mActivePublisher, packageName)) {
                         String prev = mActivePublisher;
                         mActivePublisher = packageName;
+                        lyriconPrevious = prev;
                         mTracker.stop();
                         if (session.lyric != null) {
                             if (session.fullLyric) {
                                 mTracker.setLyrics(session.lyric);
-                                mTracker.onPlaybackStateChanged(state);
+                                seekDetected |= syncTrackerFromSystemLocked(state);
                             }
                             notifyLyric = true;
                             lyricToNotify = session.lyric;
@@ -825,12 +864,12 @@ public final class LyricRuntime {
                             }
                         }
                     } else if (session.fullLyric) {
-                        mTracker.onPlaybackStateChanged(state);
+                        seekDetected |= syncTrackerFromSystemLocked(state);
                     }
                 }
                 case PlaybackState.STATE_PAUSED -> {
                     if (TextUtils.equals(mActivePublisher, packageName) && session.fullLyric) {
-                        mTracker.onPlaybackStateChanged(state);
+                        seekDetected |= syncTrackerFromSystemLocked(state);
                     }
                     mUniversalEngine.onPlaybackPausedOrStopped(packageName);
                 }
@@ -840,12 +879,15 @@ public final class LyricRuntime {
                 }
                 default -> {
                     if (TextUtils.equals(mActivePublisher, packageName) && session.fullLyric) {
-                        mTracker.onPlaybackStateChanged(state);
+                        seekDetected |= syncTrackerFromSystemLocked(state);
                     }
                 }
             }
         }
 
+        if (lyriconPrevious != null && !lyriconPrevious.isEmpty()) {
+            pauseLyricon(lyriconPrevious);
+        }
         if (stopPrevious && previousPublisher != null) {
             notifyStop(previousPublisher, StopReason.STOPPED);
         }
@@ -856,6 +898,9 @@ public final class LyricRuntime {
             mUniversalEngine.onPlaybackResumed(packageName);
         }
         broadcastStateFrame(packageName);
+        if (seekDetected) {
+            seekLyriconIfActive(packageName);
+        }
     }
 
     public void onSystemSessionDestroyed(@NonNull String packageName) {
@@ -1024,6 +1069,7 @@ public final class LyricRuntime {
         mTracker.setLyrics(null);
         byte[] stopFrame = encode(Frame.stop(new Stop(null, StopReason.PROCESS_DIED, active)));
         if (stopFrame != null) mLastStopFrame = stopFrame;
+        stopLyricon(active);
         return active;
     }
 
@@ -1054,6 +1100,96 @@ public final class LyricRuntime {
         }
     }
 
+    /**
+     * 词幕 Provider 出口：发布整首歌词。与旧版 SuperLyric 的词幕出口一致，整首歌词发布时
+     * 固定按“正在播放”上报，避免切歌/切应用瞬间的 PAUSED/BUFFERING 让词幕把状态栏隐藏。
+     */
+    private void publishLyricon(@NonNull String packageName, @NonNull Lyric lyric,
+                                long positionMs, @Nullable PlaybackState state) {
+        LyriconProviderPublisher publisher = mLyriconPublisher;
+        if (publisher == null) return;
+        float speed = state != null ? state.getPlaybackSpeed() : 1f;
+        if (!Float.isFinite(speed) || speed <= 0f) speed = 1f;
+        publisher.publish(packageName, lyric, Math.max(0L, positionMs), speed);
+    }
+
+    /**
+     * 词幕 Provider 出口：只同步播放状态与位置，不重传整首歌词。
+     */
+    private void publishLyriconState(@NonNull String packageName, long positionMs,
+                                     @Nullable PlaybackState state) {
+        LyriconProviderPublisher publisher = mLyriconPublisher;
+        if (publisher == null || state == null) return;
+        float speed = state.getPlaybackSpeed();
+        if (!Float.isFinite(speed) || speed <= 0f) speed = 1f;
+        publisher.publishState(packageName, Math.max(0L, positionMs),
+            lyriconDisplayState(state.getState()), speed);
+    }
+
+    /**
+     * 把系统 PlaybackState 状态码映射成词幕使用的状态码。
+     *
+     * 注意不能把 BUFFERING/CONNECTING 直接压成 PAUSED：词幕中心会忽略 BUFFERING，从而在
+     * 拖动进度条/缓冲时保持原来的可见状态；压成 PAUSED 会让状态栏立刻隐藏。
+     */
+    private static int lyriconDisplayState(int systemState) {
+        return switch (systemState) {
+            case PlaybackState.STATE_PLAYING,
+                 PlaybackState.STATE_FAST_FORWARDING,
+                 PlaybackState.STATE_REWINDING,
+                 PlaybackState.STATE_SKIPPING_TO_NEXT,
+                 PlaybackState.STATE_SKIPPING_TO_PREVIOUS -> PlaybackState.STATE_PLAYING;
+            case PlaybackState.STATE_BUFFERING,
+                 PlaybackState.STATE_CONNECTING -> PlaybackState.STATE_BUFFERING;
+            case PlaybackState.STATE_PAUSED -> PlaybackState.STATE_PAUSED;
+            case PlaybackState.STATE_STOPPED -> PlaybackState.STATE_STOPPED;
+            case PlaybackState.STATE_ERROR -> PlaybackState.STATE_ERROR;
+            default -> PlaybackState.STATE_PAUSED;
+        };
+    }
+
+    private void pauseLyricon(@NonNull String packageName) {
+        LyriconProviderPublisher publisher = mLyriconPublisher;
+        if (publisher == null) return;
+        SlxLog.d(TAG, "Lyricon pause: pkg=" + packageName);
+        publisher.pause(packageName);
+    }
+
+    private void seekLyricon(@NonNull String packageName, long positionMs) {
+        LyriconProviderPublisher publisher = mLyriconPublisher;
+        if (publisher == null) return;
+        SlxLog.d(TAG, "Lyricon seek: pkg=" + packageName + " pos=" + positionMs + "ms");
+        publisher.seek(packageName, Math.max(0L, positionMs));
+    }
+
+    /**
+     * 进度发生跳变时，仅在歌曲仍是当前活跃会话且已有完整歌词的情况下，向词幕发送 seekTo。
+     */
+    private void seekLyriconIfActive(@NonNull String packageName) {
+        long position;
+        synchronized (mLock) {
+            if (!TextUtils.equals(mActivePublisher, packageName)) return;
+            Session session = mSessions.get(packageName);
+            if (session == null || !session.fullLyric || session.lyric == null) return;
+            position = Math.max(0L, mTracker.positionNow());
+        }
+        seekLyricon(packageName, position);
+    }
+
+    /**
+     * 把系统播放状态同步进 tracker，并判断本次位置是否发生了明显跳变（用户 seek）。
+     */
+    private boolean syncTrackerFromSystemLocked(@NonNull PlaybackState state) {
+        long rawBefore = mTracker.rawPositionNow();
+        mTracker.onPlaybackStateChanged(state);
+        return Math.abs(state.getPosition() - rawBefore) > LYRICON_SEEK_THRESHOLD_MS;
+    }
+
+    private void stopLyricon(@NonNull String packageName) {
+        LyriconProviderPublisher publisher = mLyriconPublisher;
+        if (publisher != null) publisher.stop(packageName);
+    }
+
     @NonNull
     String packageNameForPid(int pid) {
         if (mAms == null) return "";
@@ -1082,6 +1218,7 @@ public final class LyricRuntime {
         int index = Math.max(0, newIndex);
         long position = Math.max(0L, positionMs);
         byte[] stateFrame;
+        PlaybackState playbackState;
 
         synchronized (mLock) {
             activePackage = mActivePublisher;
@@ -1091,12 +1228,14 @@ public final class LyricRuntime {
             if (index >= lyric.getLineCount()) return;
             session.positionMs = position;
             session.touch();
+            playbackState = session.playbackState;
             stateFrame = encode(Frame.state(buildStateLocked(session, index, position), activePackage));
         }
 
         mLastStopFrame = null;
         notifyLegacyLyric(activePackage, lyric, index, position, true);
         notifyFrames(activePackage, stateFrame);
+        publishLyriconState(activePackage, position, playbackState);
     }
 
     private void notifyFullActiveSnapshot(@NonNull String packageName, @NonNull Lyric lyric) {
@@ -1104,17 +1243,22 @@ public final class LyricRuntime {
         long position;
         boolean fullSource;
         byte[] frame;
+        PlaybackState playbackState;
         synchronized (mLock) {
             Session session = mSessions.get(packageName);
             if (session == null || session.lyric == null) return;
             fullSource = session.fullLyric;
             index = fullSource ? mTracker.indexNow() : 0;
             position = fullSource ? Math.max(0L, mTracker.positionNow()) : session.positionMs;
+            playbackState = session.playbackState;
             frame = encode(Frame.full(lyric, buildStateLocked(session, index, position), packageName));
         }
         mLastStopFrame = null;
         notifyLegacyLyric(packageName, lyric, index, position, fullSource);
         notifyFrames(packageName, frame);
+        if (fullSource) {
+            publishLyricon(packageName, lyric, position, playbackState);
+        }
     }
 
     private void notifyStop(@NonNull String packageName, @NonNull StopReason reason) {
@@ -1127,6 +1271,7 @@ public final class LyricRuntime {
         notifyReceiver(packageName, "onStop", cap -> empty,
             (receiver, publisher, payload) -> receiver.onStop(publisher, payload));
         notifyFrames(packageName, frame);
+        stopLyricon(packageName);
     }
 
     private void notifyLegacyLyric(@NonNull String packageName, @NonNull Lyric lyric,
@@ -1167,18 +1312,21 @@ public final class LyricRuntime {
 
     private void broadcastStateFrame(@NonNull String packageName) {
         byte[] frame;
+        long position;
+        PlaybackState state;
         synchronized (mLock) {
             if (!TextUtils.equals(mActivePublisher, packageName)) return;
             Session session = mSessions.get(packageName);
             if (session == null || session.lyric == null) return;
-            PlaybackState state = session.playbackState;
+            state = session.playbackState;
             if (state == null || PlaybackStates.toV4(state.getState()) == null) return;
             int index = session.fullLyric ? mTracker.indexNow() : 0;
-            long position = session.fullLyric ? Math.max(0L, mTracker.positionNow()) : session.positionMs;
+            position = session.fullLyric ? Math.max(0L, mTracker.positionNow()) : session.positionMs;
             frame = encode(Frame.state(buildStateLocked(session, index, position), packageName));
         }
         mLastStopFrame = null;
         notifyFrames(packageName, frame);
+        publishLyriconState(packageName, position, state);
     }
 
     private void applyStopSignalLocked(@NonNull String packageName, int state) {
@@ -1258,7 +1406,11 @@ public final class LyricRuntime {
         if (current != null && current.isPlaying() && !session.isPlaying()) {
             return false;
         }
+        String previous = mActivePublisher;
         mActivePublisher = packageName;
+        // 词幕按“先到先得 + 播放抢占”选择活跃 Provider。旧 Provider 若仍被记为
+        // 播放中，会挡住新 Provider；切换活跃者时立即把它按成暂停。
+        if (previous != null && !previous.isEmpty()) pauseLyricon(previous);
         return true;
     }
 

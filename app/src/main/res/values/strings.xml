@@ -270,4 +270,10 @@
     <string name="plugins_uninstall_confirm_body">Remove %1$s and clear its local settings? Unused LSPosed hook scopes will be cleaned up automatically.</string>
     <string name="plugins_last_error">Last Error</string>
     <string name="plugins_any_app">All Music Apps (*)</string>
+
+    <string-array name="lyricon_module_tags">
+        <item>$syllable</item>
+        <item>$translation</item>
+    </string-array>
+    <string name="lyricon_module_description">Provides lyrics for Lyricon; one module covers multiple players</string>
 </resources>

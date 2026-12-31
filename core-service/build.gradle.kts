@@ -39,6 +39,9 @@ dependencies {
     implementation(libs.superlyricapi)
     implementation(libs.superlyricapi.legacy)
     implementation(libs.annotation)
+    // 词幕（Lyricon）标准 Provider 出口：与 v3/v4 服务并存，词幕原版无需改动
+    implementation(libs.lyricon.provider)
+    implementation(libs.lyricon.model)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)

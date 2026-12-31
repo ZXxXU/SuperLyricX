@@ -33,6 +33,23 @@
         android:theme="@style/Theme.SuperLyricX"
         tools:targetApi="33">
 
+        <!-- 词幕（Lyricon）模块声明：词幕 App 会据此把 SuperLyricX 识别为可用的 Provider 模块 -->
+        <meta-data
+            android:name="lyricon_module"
+            android:value="true" />
+        <meta-data
+            android:name="lyricon_module_author"
+            android:value="SuperLyricX" />
+        <meta-data
+            android:name="lyricon_module_description"
+            android:value="@string/lyricon_module_description" />
+        <meta-data
+            android:name="lyricon_module_home"
+            android:value="https://github.com/HChenX/SuperLyricX" />
+        <meta-data
+            android:name="lyricon_module_tags"
+            android:resource="@array/lyricon_module_tags" />
+
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"

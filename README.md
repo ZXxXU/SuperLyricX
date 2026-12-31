@@ -60,6 +60,23 @@ dependencies {
 
 ---
 
+## 词幕（Lyricon）Provider 出口
+
+本修改版在原有 SuperLyricApi 3.x / 4.x 服务与帧广播之外，新增了一个标准 **词幕 Provider** 出口：
+SuperLyricX 会把系统媒体会话匹配到的歌词，通过 [tomakino/lyricon-api](https://github.com/tomakino/lyricon-api)
+的 `io.github.proify.lyricon:provider` 协议同步给 [词幕](https://github.com/tomakino/lyricon)。
+
+- 无需修改词幕本体：SuperLyricX 以 `com.hchen.superlyricx` 为提供端包名、以实际音乐 App 包名为播放器包名，
+  为每个音乐 App 注册一个 Provider。
+- 支持逐字歌词、翻译、注音/罗马音；歌词时间轴包含 SuperLyricX 的偏移校准结果。
+- 已处理拖动进度条、切换播放器时的词幕状态栏显隐：进度跳变会发送 `seekTo`，切换活跃播放器时会暂停旧 Provider。
+- 保留原生 SuperLyricApi 发布者的优先级；词幕出口与原有出口并行，不参与原有发布校验。
+- 需要在设备上安装并启用词幕服务（正常安装词幕即可）；未安装时词幕出口会静默降级，不影响原有功能。
+- 词幕 App 中会通过模块元数据把 SuperLyricX 识别为一个歌词提供模块。
+
+> 该出口参考了社区对旧版 SuperLyric 的适配实现（`LyriconProviderPublisher`），并按 SuperLyricX
+> 的运行时结构与错误处理方式重写。词幕 Provider SDK 采用 Apache-2.0；本修改版整体仍按 GPL-3.0 提供。
+
 ## 交流与反馈
 
 - **Telegram 交流群**：[@HChenX_Chat](https://t.me/HChenX_Chat)

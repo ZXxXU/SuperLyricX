@@ -22,6 +22,14 @@
 # SuperLyricApi 3.x & 4.0 Binder/Parcelable models
 -keep class com.hchen.superlyricapi.** { *; }
 
+# 词幕 Provider SDK（io.github.proify.lyricon）
+# Song/RichLyricLine/LyricWord 通过 kotlinx.serialization 生成序列化器，Provider 在
+# system_server 里构造后经 Binder 传给词幕；R8 裁剪或重命名模型字段会导致序列化失败。
+-keep class io.github.proify.lyricon.** { *; }
+-keep class kotlinx.serialization.** { *; }
+-keepclassmembers class io.github.proify.lyricon.lyric.model.** { *; }
+-dontwarn io.github.proify.lyricon.**
+
 # Stable Plugin SDK contract, unified HookTool 4.0 toolchain & lazy DexKit API exposed to .slxp plugins
 -keep class com.hchen.superlyricx.plugin.api.** { *; }
 -keep class org.luckypray.dexkit.** { *; }
